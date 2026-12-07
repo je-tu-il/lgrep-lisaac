@@ -1,0 +1,90 @@
+Header
+  + name := Lgrep
+/*
+  lgrep - Ultra-fast parallel text search tool in LisaacOmega (-cop).
+  Usage: lgrep <pattern> <path>
+*/
+  - include := `
+#include <stdio.h>
+#include <dirent.h>
+static char* li_next_entry(void *d) {
+  struct dirent *e = readdir((DIR*)d);
+  return e ? e->d_name : NULL;
+}
+`;
+
+Private
+
+  - workers:Array Search_worker
+  - num_workers:Int := 8
+  - next_worker:Int := 0
+  - printer:Match_printer
+
+  - walk_path path:String <-
+  ( + kind:Int
+    + p_ext:C_array Char
+    + p_cnt:Int
+    p_ext := path.to_external
+    p_cnt := path.count
+    kind := `li_path_kind(@p_ext, @p_cnt)`:(Int)
+    if (kind = 2) then {
+      workers.at next_worker.process_file (path.to_string_alias)
+      next_worker := (next_worker + 1) % num_workers
+    }.elseif { kind = 1 } then {
+      walk_dir path
+    }
+  )
+
+  - walk_dir dir_path:String <-
+  ( + d:Pointer
+    + raw_name:C_array Char
+    + name:String_buffer
+    + full:String_buffer
+    + d_ext:C_array Char
+    d_ext := dir_path.to_external
+    d := `opendir(@d_ext)`:(Pointer)
+    if (d != NULL) then {
+      {
+        raw_name := `li_next_entry(@d)`:(C_array Char)
+        raw_name != NULL
+      }.while_do {
+        if (raw_name.at 0 != '.') then {
+          name := String_buffer.create_from_external raw_name
+          full := String_buffer.create (dir_path.count + name.count + 2)
+          full.copy dir_path
+          if ((full.last != '/') && { full.last != '\\' }) then {
+            full.add_last '/'
+          }
+          full.append name
+          walk_path full
+        }
+      }
+      `closedir(@d)`
+    }
+  )
+
+Public
+
+  - main <-
+  ( + pat:String_alias
+    + target:String
+    + w:Search_worker
+    if (Command_args.upper < 2) then {
+      "Usage: lgrep <pattern> <path>".println
+      System.exit 1
+    }
+    `setvbuf(stdout, NULL, _IOFBF, 65536)`
+    pat := Command_args.at 1.to_string_alias
+    target := Command_args.at 2
+    printer := Match_printer.new
+    workers := Array Search_worker.create_with_capacity num_workers
+    from 0 to (num_workers - 1) do { i:Int
+      w := Search_worker.new
+      w.init pat printer printer
+      workers.add_last w
+    }
+    walk_path target
+    from 0 to (num_workers - 1) do { i:Int
+      workers.at i.flush
+    }
+  )

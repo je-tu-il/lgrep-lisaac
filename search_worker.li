@@ -1,0 +1,149 @@
+Header
+  - name := Search_worker
+/*
+  Active object worker for parallel text search in lgrep (-cop).
+*/
+  - include := `#include <stdio.h>`;
+
+Inherit
+  - parent_clone:Clone := Clone
+
+Private
+
+  + pattern:String_alias
+  + pat_len:Int
+  + bad_char:C_array Int
+  + buf:C_array Uint8
+  + buf_cap:Int
+  + out_buf:String_buffer
+  + printer:Match_printer
+
+  - is_binary (data:C_array Uint8, len:Int) :Boolean <-
+  ( + limit:Int
+    + res:Boolean
+    + i:Int
+    limit := len.min 512
+    i := 0
+    { (i < limit) && {! res} }.while_do {
+      if (data.at i = 0) then { res := True; }
+      i := i + 1
+    }
+    res
+  )
+
+  - search_buffer (path:String, data:C_array Uint8, len:Int) <-
+  ( + pos:Int
+    + last:Int
+    + line_num:Int
+    + last_nl:Int
+    + line_start:Int
+    + line_end:Int
+    + k:Int
+    + m_char:Uint8
+    + p_last:Uint8
+    if (pat_len <= len) then {
+      last := pat_len - 1
+      p_last := pattern.at last.to_uint8
+      line_num := 1
+      last_nl := -1
+      pos := 0
+      { pos <= (len - pat_len) }.while_do {
+        m_char := data.at (pos + last)
+        if (m_char = p_last) then {
+          k := last - 1
+          { (k >= 0) && { data.at (pos + k) = pattern.at k.to_uint8 } }.while_do {
+            k := k - 1
+          }
+          if (k < 0) then {
+            from (last_nl + 1) to pos do { j:Int
+              if (data.at j = 10) then {
+                line_num := line_num + 1
+                last_nl := j
+              }
+            }
+            line_start := last_nl + 1
+            line_end := pos + pat_len
+            { (line_end < len) && { data.at line_end != 10 } && { data.at line_end != 13 } }.while_do {
+              line_end := line_end + 1
+            }
+            append_match (path, line_num, data, line_start, line_end)
+            pos := line_end + 1
+          } else {
+            pos := pos + bad_char.at (m_char.to_int)
+          }
+        } else {
+          pos := pos + bad_char.at (m_char.to_int)
+        }
+      }
+    }
+  )
+
+  - append_match (path:String, line_num:Int, data:C_array Uint8, s:Int, e:Int) <-
+  ( out_buf.append path
+    out_buf.add_last ':'
+    line_num.append_in out_buf
+    out_buf.add_last ':'
+    from s to (e - 1) do { idx:Int
+      out_buf.add_last (data.at idx.to_char)
+    }
+    out_buf.add_last '\n'
+    if (out_buf.count >= 32768) then {
+      printer.print_block (out_buf.to_string_alias)
+      out_buf.clear
+    }
+  )
+
+Public
+
+  - new:Self <- clone
+
+  - init pat:String printer p:Match_printer <-
+  ( pattern := pat.to_string_alias
+    pat_len := pattern.count
+    printer := p
+    bad_char := C_array Int.create 256
+    from 0 to 255 do { c:Int
+      bad_char.at c put pat_len
+    }
+    from 0 to (pat_len - 2) do { k:Int
+      bad_char.at (pattern.at k.code) put (pat_len - 1 - k)
+    }
+    buf_cap := 1048576
+    buf := C_array Uint8.create buf_cap
+    out_buf := String_buffer.create 4096
+  )
+
+  - process_file path:String <-
+  ( + f:Pointer
+    + sz:Int
+    + head_read:Int
+    + rest_read:Int
+    + b_ptr:C_array Uint8
+    f := File_utils.open_read path
+    if (f != NULL) then {
+      sz := File_utils.size f
+      if (sz > 0) then {
+        if (sz > buf_cap) then {
+          buf_cap := sz
+          buf := C_array Uint8.create buf_cap
+        }
+        b_ptr := buf
+        head_read := File_utils.read_raw f in b_ptr size (sz.min 512)
+        if ((head_read > 0) && {! is_binary (b_ptr, head_read)}) then {
+          if (sz > head_read) then {
+            rest_read := `fread((void *)(@b_ptr + @head_read), 1, (size_t)(@sz - @head_read), (FILE*)(@f))`:(Int)
+            head_read := head_read + rest_read
+          }
+          search_buffer (path, b_ptr, head_read)
+        }
+      }
+      File_utils.close f
+    }
+  )
+
+  - flush <-
+  ( if (out_buf.count > 0) then {
+      printer.print_block (out_buf.to_string_alias)
+      out_buf.clear
+    }
+  )

@@ -1,0 +1,23 @@
+Header
+  - name := Match_printer
+/*
+  Active object that serializes matched output blocks from Search_workers.
+*/
+  - include := `#include <stdio.h>`;
+
+Inherit
+  - parent_clone:Clone := Clone
+
+Public
+
+  - new:Self <- clone
+
+  - print_block s:String <-
+  ( + ext:C_array Char
+    + cnt:Int
+    if (s.count > 0) then {
+      ext := s.to_external
+      cnt := s.count
+      `fwrite(@ext, 1, @cnt, stdout)`
+    }
+  )
