@@ -6,11 +6,13 @@ Header
 */
   - include := `
 #include <stdio.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
 #include <dirent.h>
-static char* li_next_entry(void *d) {
-  struct dirent *e = readdir((DIR*)d);
-  return e ? e->d_name : NULL;
-}
+#include <sys/stat.h>
+#endif
 `;
 
 Private
@@ -20,47 +22,72 @@ Private
   - next_worker:Int := 0
   - printer:Match_printer
 
+  - dispatch_file path:String_alias <-
+  ( workers.at next_worker.process_file path
+    next_worker := (next_worker + 1) % num_workers
+  )
+
   - walk_path path:String <-
-  ( + kind:Int
-    + p_ext:C_array Char
-    + p_cnt:Int
+  ( + p_ext:C_array Char
     p_ext := path.to_external
-    p_cnt := path.count
-    kind := `li_path_kind(@p_ext, @p_cnt)`:(Int)
-    if (kind = 2) then {
-      workers.at next_worker.process_file (path.to_string_alias)
-      next_worker := (next_worker + 1) % num_workers
-    }.elseif { kind = 1 } then {
-      walk_dir path
+    `
+#ifdef _WIN32
+    DWORD attr = GetFileAttributesA(@p_ext);
+    if (attr != INVALID_FILE_ATTRIBUTES) {
+      if (attr & FILE_ATTRIBUTE_DIRECTORY) {
+`
+    walk_dir path
+    `
+      } else {
+`
+    dispatch_file (path.to_string_alias)
+    `
+      }
     }
+#endif
+`
   )
 
   - walk_dir dir_path:String <-
-  ( + d:Pointer
-    + raw_name:C_array Char
-    + name:String_buffer
-    + full:String_buffer
-    + d_ext:C_array Char
+  ( + d_ext:C_array Char
+    + child:String_buffer
+    + is_dir:Int
     d_ext := dir_path.to_external
-    d := `opendir(@d_ext)`:(Pointer)
-    if (d != NULL) then {
-      {
-        raw_name := `li_next_entry(@d)`:(C_array Char)
-        raw_name != NULL
-      }.while_do {
-        if (raw_name.at 0 != '.') then {
-          name := String_buffer.create_from_external raw_name
-          full := String_buffer.create (dir_path.count + name.count + 2)
-          full.copy dir_path
-          if ((full.last != '/') && { full.last != '\\' }) then {
-            full.add_last '/'
-          }
-          full.append name
-          walk_path full
-        }
-      }
-      `closedir(@d)`
+    child := String_buffer.create 512
+    `
+#ifdef _WIN32
+    char search_buf[4096];
+    int dlen = (int)strlen(@d_ext);
+    memcpy(search_buf, @d_ext, dlen);
+    if (dlen > 0 && search_buf[dlen-1] != '/' && search_buf[dlen-1] != '\\') {
+      search_buf[dlen++] = '/';
     }
+    search_buf[dlen] = '*';
+    search_buf[dlen+1] = '\0';
+    WIN32_FIND_DATAA ffd;
+    HANDLE hFind = FindFirstFileA(search_buf, &ffd);
+    if (hFind != INVALID_HANDLE_VALUE) {
+      do {
+        if (ffd.cFileName[0] != '.') {
+          int nlen = (int)strlen(ffd.cFileName);
+          memcpy(search_buf + dlen, ffd.cFileName, nlen + 1);
+          char *res_ptr = search_buf;
+          int dir_flag = (ffd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? 1 : 0;
+`
+    is_dir := `dir_flag`:(Int)
+    child.from_external_copy (`res_ptr`:(C_array Char))
+    if (is_dir = 1) then {
+      walk_dir child
+    } else {
+      dispatch_file (child.to_string_alias)
+    }
+    `
+        }
+      } while (FindNextFileA(hFind, &ffd) != 0);
+      FindClose(hFind);
+    }
+#endif
+`
   )
 
 Public

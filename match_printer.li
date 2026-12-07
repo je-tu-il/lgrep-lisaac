@@ -21,3 +21,9 @@ Public
       `fwrite(@ext, 1, @cnt, stdout)`
     }
   )
+
+  - print_raw p:Pointer len n:Int <-
+  ( if (n > 0) then {
+      `fwrite(@p, 1, @n, stdout)`
+    }
+  )
